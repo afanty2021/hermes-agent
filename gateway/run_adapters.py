@@ -78,7 +78,8 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         return task in done
 
     async def _await_adapter_cleanup_with_timeout(self, awaitable: Awaitable[Any], timeout: float) -> bool:
-        """Await adapter cleanup with a detach-on-deadline bound; True when it completed."""
+        """Await a shutdown-path awaitable (adapter cleanup, shutdown notices) with a
+        detach-on-deadline bound; True when it completed."""
         if timeout <= 0:
             await awaitable
             return True

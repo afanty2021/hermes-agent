@@ -62,6 +62,14 @@ _TELEGRAM_CONNECT_TIMEOUT_SECS_DEFAULT = 180.0
 # offline update queue, #46621).
 _TELEGRAM_INITIAL_CONNECT_TIMEOUT_SECS_DEFAULT = 45.0
 _ADAPTER_DISCONNECT_TIMEOUT_SECS_DEFAULT = 5.0
+# Wall-clock budget for the WHOLE shutdown-notification phase (active-chat + home-channel +
+# interrupted-cron notices; resolved by GatewayShutdownMixin._shutdown_notify_budget_secs). These
+# sends ride the adapters' transports — a websocket round-trip on top of a possible reconnect whose
+# ws_connect has no total timeout — so without a bound a half-dead network (proxy/TUN mid-flip,
+# black-holed TCP) stalls stop() far past the shutdown-watchdog leash (observed 2026-12-01: watchdog
+# forced exit at 23s with the notify phase hung and every activity counter at zero). Notifications
+# are best-effort: the deadline detaches the sender instead of waiting for it.
+_SHUTDOWN_NOTIFY_BUDGET_SECS_DEFAULT = 5.0
 # Size of the separate pool for best-effort session HOUSEKEEPING; why it is separate: _run_housekeeping_in_executor.
 _HOUSEKEEPING_MAX_WORKERS = 4
 

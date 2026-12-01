@@ -1021,6 +1021,52 @@ class GatewayShutdownMixin(GatewaySessionEndMixin):
             return False
         return True
 
+    def _shutdown_notify_budget_secs(self) -> float:
+        """Wall-clock budget for the shutdown-notification phase (active chats + home channels +
+        interrupted-cron notices). Mirrors ``HERMES_GATEWAY_ADAPTER_DISCONNECT_TIMEOUT``: the sends
+        ride the adapters' transports, so the deadline must sit well under the shutdown-watchdog
+        leash (launchd ``ExitTimeOut`` minus dump margin). A sender still running at the deadline is
+        detached — notifications are best-effort and never block shutdown. Env override:
+        ``HERMES_GATEWAY_SHUTDOWN_NOTIFY_TIMEOUT``."""
+        from gateway.run import _SHUTDOWN_NOTIFY_BUDGET_SECS_DEFAULT
+        override = self._env_timeout_override("HERMES_GATEWAY_SHUTDOWN_NOTIFY_TIMEOUT")
+        return _SHUTDOWN_NOTIFY_BUDGET_SECS_DEFAULT if override is None else override
+
+    async def _notify_active_sessions_bounded(self) -> None:
+        """``_notify_active_sessions_of_shutdown`` under the notify budget (detach-on-deadline).
+
+        Reuses ``_await_adapter_cleanup_with_timeout`` — the same ``_wait_or_detach`` semantics as
+        the adapter teardowns, because a send that swallows ``CancelledError`` must not be able to
+        stall ``stop()`` (``asyncio.wait_for`` would wait for it forever), and a detached sender may
+        still finish in the background."""
+        budget = self._shutdown_notify_budget_secs()
+        try:
+            if await self._await_adapter_cleanup_with_timeout(self._notify_active_sessions_of_shutdown(), budget):
+                return
+        except Exception as e:  # notifications are best-effort: never let them break stop()
+            logger.debug("Shutdown notification phase raised: %s", e)
+            return
+        logger.warning(
+            "Shutdown notifications exceeded the %.1fs budget — detaching remaining sends; continuing shutdown",
+            budget,
+        )
+
+    async def _notify_interrupted_cron_jobs_bounded(self, job_ids) -> None:
+        """``_notify_interrupted_cron_jobs`` under the notify budget — same transport-hang exposure
+        as the active-session notices (post-interrupt phase, adapters still connected)."""
+        budget = self._shutdown_notify_budget_secs()
+        try:
+            if await self._await_adapter_cleanup_with_timeout(
+                self._notify_interrupted_cron_jobs(job_ids), budget
+            ):
+                return
+        except Exception as e:  # best-effort: never let the notices break stop() (#82232 window)
+            logger.debug("Cron interrupt notification phase raised: %s", e)
+            return
+        logger.warning(
+            "Cron interrupt notifications exceeded the %.1fs budget — detaching; continuing shutdown", budget
+        )
+
     async def _notify_active_sessions_of_shutdown(self) -> None:
         """Send shutdown/restart notifications to active chats and home channels.
 
@@ -1847,7 +1893,10 @@ class GatewayShutdownMixin(GatewaySessionEndMixin):
             await stop_watchdog()
         await self._cancel_secondary_profile_reconnect_tasks()
         # Notify all chats with active agents BEFORE draining — adapters are still connected here.
-        await self._notify_active_sessions_of_shutdown()
+        # Bounded: these sends ride the adapters' transports, and a half-dead network (proxy/TUN
+        # mid-flip, black-holed TCP) must not stall stop() past the shutdown-watchdog leash
+        # (2026-12-01 wedge: watchdog fired at 23s with this phase hung, all activity counters zero).
+        await self._notify_active_sessions_bounded()
         logger.info("Shutdown phase: notify_active_sessions done at +%.2fs", ctx.elapsed())
 
     async def _stop_drain_active_work(self, timeout: float, ctx: GatewayShutdownMixin._StopContext) -> None:
@@ -1938,7 +1987,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin):
         with _log_suppressed(logging.DEBUG, "Cron interrupt notification failed: %s"):
             # The cron worker whose run we just killed will try to deliver its own "interrupted" notice, but
             # it gets there after the adapter teardown below and the message is lost (#82232).
-            await self._notify_interrupted_cron_jobs(_interrupted_cron_jobs)
+            await self._notify_interrupted_cron_jobs_bounded(_interrupted_cron_jobs)
         logger.info("Shutdown phase: cron interrupt notices done at +%.2fs", ctx.elapsed())
 
     async def _stop_finalize_agents_and_adapters(self, ctx: GatewayShutdownMixin._StopContext) -> None:
