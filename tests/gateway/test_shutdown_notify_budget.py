@@ -61,9 +61,9 @@ async def test_notify_budget_survives_cancellation_swallowing_send(bare_runner, 
 
     async def swallow_and_hang():
         try:
-            await asyncio.sleep(5.0)
+            await asyncio.sleep(0.3)
         except asyncio.CancelledError:
-            await asyncio.sleep(5.0)
+            await asyncio.sleep(0.3)
 
     bare_runner._notify_active_sessions_of_shutdown = AsyncMock(side_effect=swallow_and_hang)
     await asyncio.wait_for(bare_runner._notify_active_sessions_bounded(), timeout=2.0)
@@ -103,5 +103,30 @@ def test_notify_budget_env_override_and_default(bare_runner, monkeypatch):
     assert bare_runner._shutdown_notify_budget_secs() == 3.0
     monkeypatch.delenv("HERMES_GATEWAY_SHUTDOWN_NOTIFY_TIMEOUT")
     assert bare_runner._shutdown_notify_budget_secs() == 5.0
-    monkeypatch.setenv("HERMES_GATEWAY_SHUTDOWN_NOTIFY_TIMEOUT", "junk")
-    assert bare_runner._shutdown_notify_budget_secs() == 5.0  # unparseable -> default, never 0
+    for bad in ("junk", "nan", "inf", "-inf", "-1", ""):
+        monkeypatch.setenv("HERMES_GATEWAY_SHUTDOWN_NOTIFY_TIMEOUT", bad)
+        assert bare_runner._shutdown_notify_budget_secs() == 5.0, f"bad={bad!r} should fall back to default"
+    monkeypatch.setenv("HERMES_GATEWAY_SHUTDOWN_NOTIFY_TIMEOUT", "0")
+    assert bare_runner._shutdown_notify_budget_secs() == 0.0
+
+
+@pytest.mark.asyncio
+async def test_notify_budget_shared_across_active_and_cron_phases(bare_runner, monkeypatch, caplog):
+    """Active-session and interrupted-cron notices share ONE budget via _StopContext:
+    once the first phase exhausts the budget, the second skips instead of spending another full window."""
+    monkeypatch.setenv("HERMES_GATEWAY_SHUTDOWN_NOTIFY_TIMEOUT", "0.02")
+    ctx = GatewayRunner._StopContext(deferred_count=lambda: 0)
+
+    async def hang(*_args):
+        await asyncio.sleep(0.3)
+
+    bare_runner._notify_active_sessions_of_shutdown = AsyncMock(side_effect=hang)
+    bare_runner._notify_interrupted_cron_jobs = AsyncMock(side_effect=hang)
+
+    with caplog.at_level(logging.WARNING, logger="gateway.run"):
+        await asyncio.wait_for(bare_runner._notify_active_sessions_bounded(ctx), timeout=2.0)
+        await asyncio.wait_for(bare_runner._notify_interrupted_cron_jobs_bounded(["job-1"], ctx), timeout=2.0)
+
+    bare_runner._notify_active_sessions_of_shutdown.assert_awaited_once()
+    bare_runner._notify_interrupted_cron_jobs.assert_not_awaited()
+    assert any("exhausted" in r.message for r in caplog.records)

@@ -13,6 +13,7 @@ import asyncio
 import contextlib
 from contextlib import suppress
 import functools
+import math
 import os
 import time
 import weakref as _weakref
@@ -141,10 +142,14 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         if not raw:
             return None
         try:
-            return max(0.0, float(raw))
+            val = float(raw)
         except ValueError:
             logger.warning("Ignoring invalid %s=%r", name, raw)
             return None
+        if not math.isfinite(val) or val < 0:
+            logger.warning("Ignoring invalid %s=%r", name, raw)
+            return None
+        return val
 
     def _adapter_disconnect_timeout_secs(self) -> float:
         """Return the per-adapter disconnect timeout used during shutdown."""
