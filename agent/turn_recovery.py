@@ -695,13 +695,16 @@ def recover_after_classification(
             _vlines(agent, "🔐 Nous paid access verified — refreshed runtime credentials and retrying request...")
             return True, False
 
-    recovered_with_pool, _retry.has_retried_429 = agent._recover_with_credential_pool(
-        status_code=status_code, has_retried_429=_retry.has_retried_429,
-        classified_reason=classified.reason, error_context=_pool_error_context(agent, classified, error_context),
-        billing_unverified=classified.billing_unverified,
-    )
-    if recovered_with_pool:
-        return True, recovered_with_pool
+    if _skip_sole_pool_for_transient_ride(agent, classified):
+        recovered_with_pool = False
+    else:
+        recovered_with_pool, _retry.has_retried_429 = agent._recover_with_credential_pool(
+            status_code=status_code, has_retried_429=_retry.has_retried_429,
+            classified_reason=classified.reason, error_context=_pool_error_context(agent, classified, error_context),
+            billing_unverified=classified.billing_unverified,
+        )
+        if recovered_with_pool:
+            return True, recovered_with_pool
 
     # Shrink oversized native image parts in-place and retry once.
     if classified.reason == FailoverReason.image_too_large and not _retry.image_shrink_retry_attempted:
@@ -1724,20 +1727,46 @@ _RATE_LIMIT_REASONS = frozenset({
 _TRANSPORT_FAILURE_REASONS = frozenset({FailoverReason.timeout, FailoverReason.overloaded})
 
 
+_TRANSIENT_RATE_LIMIT_MAX_RETRY_AFTER_S = 10.0
+
+
 def _rate_limit_primary_retries() -> int:
     """Opt-in ``fallback.rate_limit_primary_retries`` (default 0 = eager fallback): how many
-    retries a transient frequency throttle (bigmodel structured 429 code 1302) rides on the
-    primary before the fallback chain engages. The throttle recovers within seconds
-    (production 2026-12-03: the aux channel's retry succeeded after 1.35s), which beats
-    paying the switch's costs — a weaker model, plus on a smaller fallback window an
-    irreversible pre-API context compression. Hot-read through the config file-signature
-    cache, so tuning needs no restart."""
+    retries a transient frequency throttle (bigmodel structured string 429 code ``"1302"``)
+    rides on the primary before the fallback chain engages. Such throttles usually clear within
+    seconds (though longer throttles can occur), which beats paying the switch's costs — a
+    weaker model, plus on a smaller fallback window an irreversible pre-API context compression.
+    Hot-read per active profile through the config file-signature cache, so tuning needs no
+    restart."""
     try:
         from hermes_cli.config import load_config_readonly
         raw = (load_config_readonly() or {}).get("fallback", {}).get("rate_limit_primary_retries")
+        if isinstance(raw, bool) or raw is None:
+            return 0
         return max(0, int(raw))
-    except (ImportError, TypeError, ValueError, AttributeError):
+    except Exception:
         return 0
+
+
+def _skip_sole_pool_for_transient_ride(agent: Any, classified: Any) -> bool:
+    """True when riding a transient 1302 with a single-entry pool that has nothing to
+    rotate to: calling ``mark_exhausted_and_rotate`` would bench the sole credential on
+    disk for 60 s without providing a substitute key. Multi-entry pools still rotate."""
+    if classified.reason != FailoverReason.rate_limit:
+        return False
+    if (getattr(classified, "error_context", None) or {}).get("rate_limit_transient") is not True:
+        return False
+    if getattr(agent, "_fallback_index", 0) >= len(getattr(agent, "_fallback_chain", ()) or ()):
+        return False
+    pool = getattr(agent, "_credential_pool", None)
+    if pool is None:
+        return False
+    try:
+        if len(pool.entries()) > 1:
+            return False
+    except Exception:
+        return False
+    return _rate_limit_primary_retries() > 0
 
 
 _LONG_CONTEXT_TIER_CAP = 200000
@@ -1965,38 +1994,58 @@ def route_classified_error(
     _is_zai_coding_overload = is_zai_coding_overload_error(base_url=str(base_url), model=model, error=api_error)
     if _is_zai_coding_overload:
         max_retries = max(max_retries, zai_coding_overload_retry_ceiling())
-    # Transient frequency throttles (bigmodel 1302) recover within seconds, so with
-    # fallback.rate_limit_primary_retries = N the retry loop first rides N short backoffs
-    # on the primary before the eager switch. retry_count is the 1-based attempt number
-    # (the transport gate's `>= 2` likewise means one retry first), so the fallback is
-    # allowed from attempt N+1, capped at max_retries so it always fires within the
-    # budget instead of exiting as exhaustion.
-    _transient_rate_limit = (
-        (getattr(classified, "error_context", None) or {}).get("rate_limit_transient") is True
+    # Transient frequency throttles (bigmodel 1302) usually clear within seconds
+    # (though longer throttles can occur), so with fallback.rate_limit_primary_retries = N
+    # the retry loop first rides N short backoffs on the primary before the eager switch.
+    # If the server explicitly declares a Retry-After above the short-ride ceiling, skip
+    # riding so we neither ignore Retry-After nor sit through a long wait when a fallback
+    # exists. retry_count is the 1-based attempt number (the transport gate's `>= 2`
+    # likewise means one retry first), so the fallback is allowed from attempt N+1,
+    # capped at max_retries so it always fires within the budget instead of exiting as
+    # exhaustion.
+    _classified_ctx = getattr(classified, "error_context", None) or {}
+    _is_usage_window = bool(_classified_ctx.get("usage_window"))
+    _transient_rate_limit = _classified_ctx.get("rate_limit_transient") is True
+    _transient_ride_eligible = (
+        is_rate_limited
+        and _transient_rate_limit
+        and _wrapped_output_cap_budget is None
+        and not _is_usage_window
     )
-    _rate_limit_fallback_attempt = min(_rate_limit_primary_retries() + 1, max(max_retries, 1))
+    if _transient_ride_eligible:
+        from agent.retry_utils import provider_retry_after_seconds
+        _transient_retry_after = provider_retry_after_seconds(api_error)
+        if (
+            _transient_retry_after is not None
+            and _transient_retry_after > _TRANSIENT_RATE_LIMIT_MAX_RETRY_AFTER_S
+        ):
+            _transient_ride_eligible = False
+    _rate_limit_fallback_attempt = (
+        min(_rate_limit_primary_retries() + 1, max(max_retries, 1))
+        if _transient_ride_eligible
+        else 1
+    )
     _should_fallback = (
         (
             is_rate_limited
             and _wrapped_output_cap_budget is None
-            and (not _transient_rate_limit or retry_count >= _rate_limit_fallback_attempt)
+            and (not _transient_ride_eligible or retry_count >= _rate_limit_fallback_attempt)
         )
         or (_is_transport_failure and retry_count >= 2)
-    ) and not (getattr(classified, "error_context", None) or {}).get("usage_window")  # never switch models on a plan limit
+    ) and not _is_usage_window  # never switch models on a plan limit
     if (
-        is_rate_limited
-        and _transient_rate_limit
+        _transient_ride_eligible
         and not _should_fallback
         and agent._fallback_index < len(agent._fallback_chain)
     ):
-        logging.info(
-            "Transient rate limit (bigmodel 1302): retrying primary before fallback "
-            "(failed attempt %d/%d)",
-            retry_count, _rate_limit_fallback_attempt,
+        logger.info(
+            "%sTransient rate limit (bigmodel 1302): retrying primary before fallback "
+            "(failed attempt %d; fallback on attempt %d)",
+            agent.log_prefix, retry_count, _rate_limit_fallback_attempt,
         )
         agent._buffer_diagnostic_status(
             f"⏳ Transient rate limit (1302): retrying primary before fallback "
-            f"(failed attempt {retry_count}/{_rate_limit_fallback_attempt})"
+            f"(failed attempt {retry_count}; fallback on attempt {_rate_limit_fallback_attempt})"
         )
     if _should_fallback and agent._fallback_index < len(agent._fallback_chain):
         # No eager fallback while credential pool rotation may recover. Exception: an

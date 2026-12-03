@@ -26,10 +26,11 @@ DEFAULT_CONFIG = {
     # sooner than this many seconds, stay on it (the retry backoff rides out the window) instead
     # of switching the turn to a fallback model.
     # rate_limit_primary_retries: opt-in (0 = eager fallback, the historical behavior). When > 0,
-    # a transient frequency throttle (bigmodel structured 429 code 1302) rides this many retries
-    # on the primary before the fallback chain engages — the throttle recovers in seconds, while
-    # the switch costs a weaker model plus (on a smaller fallback window) an irreversible
-    # pre-API context compression. Hot-read: tuning needs no restart.
+    # a transient frequency throttle (bigmodel structured string 429 code "1302") rides this many
+    # retries on the primary before the fallback chain engages — such throttles usually clear in
+    # seconds (though longer throttles can occur), while switching costs a weaker model plus (on a
+    # smaller fallback window) an irreversible pre-API context compression. Hot-read per profile:
+    # tuning needs no restart.
     "fallback": {
         "min_switch_reset_seconds": 0,
         "rate_limit_primary_retries": 0,

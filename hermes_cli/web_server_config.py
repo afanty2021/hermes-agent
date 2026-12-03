@@ -190,6 +190,14 @@ _SCHEMA_OVERRIDES: dict[str, dict[str, Any]] = {
             "0 disables the deadline; values above 600 are clamped."
         ),
     },
+    "fallback.rate_limit_primary_retries": {
+        "type": "number",
+        "description": (
+            "Retries a transient frequency throttle (bigmodel structured 429 code '1302') rides "
+            "on the primary before engaging fallback_providers (0 = eager fallback). Hot-read per "
+            "profile; capped by api_max_retries and skipped when Retry-After exceeds 10s."
+        ),
+    },
 }
 
 # Small categories fold into a bigger tab to avoid one-field orphan tabs. Several sources
@@ -225,7 +233,7 @@ _CATEGORY_MERGE: dict[str, str] = {
     "nous": "agent",
     "connections": "agent",
     "auth": "security",
-    # `fallback.min_switch_reset_seconds` is the only schema-surfaced fallback field.
+    # Fallback tuning fields (`min_switch_reset_seconds`, `rate_limit_primary_retries`) fold into agent.
     "fallback": "agent",
 }
 

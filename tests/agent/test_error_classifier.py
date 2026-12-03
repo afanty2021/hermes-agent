@@ -274,9 +274,8 @@ class TestClassifyApiError:
         assert result.should_fallback is True
 
     def test_429_bigmodel_1302_is_transient_rate_limit(self):
-        # bigmodel/zai 1302 = account-level request-frequency throttle that recovers
-        # within seconds (production 2026-12-03: the auxiliary channel's retry
-        # succeeded after 1.35s while the main turn had already eager-fallen-back).
+        # bigmodel/zai 1302 = account-level request-frequency throttle (usually
+        # recovers within seconds, though longer throttles can occur).
         # Tagged transient so turn_recovery can retry the primary before the
         # eager fallback switch (fallback.rate_limit_primary_retries).
         e = MockAPIError(
@@ -299,6 +298,67 @@ class TestClassifyApiError:
         result = classify_api_error(e)
         assert result.reason == FailoverReason.rate_limit
         assert (result.error_context or {}).get("rate_limit_transient") is True
+
+    def test_429_bigmodel_1302_preserves_reset_at_alongside_transient_tag(self):
+        # When a 1302 response also declares a Retry-After / reset window, both
+        # rate_limit_transient and reset_at must survive in error_context.
+        e = MockAPIError(
+            "Error code: 429 - rate limit",
+            status_code=429,
+            body={"error": {"code": "1302", "message": "您的账户已达到速率限制"}},
+            headers={"Retry-After": "30"},
+        )
+        result = classify_api_error(e)
+        assert result.reason == FailoverReason.rate_limit
+        ctx = result.error_context or {}
+        assert ctx.get("rate_limit_transient") is True
+        assert isinstance(ctx.get("reset_at"), (int, float))
+        assert ctx["reset_at"] > 0
+
+    def test_429_bigmodel_1302_with_overloaded_phrasing_stays_overloaded(self):
+        # #14038 takes precedence: server-wide overload stays overloaded (same-key
+        # backoff, no pool rotation or eager fallback) even if code is 1302.
+        e = MockAPIError(
+            "Error code: 429 - server overloaded, please retry",
+            status_code=429,
+            body={"error": {"code": "1302", "message": "server overloaded"}},
+        )
+        result = classify_api_error(e)
+        assert result.reason == FailoverReason.overloaded
+        assert result.should_rotate_credential is False
+        assert result.should_fallback is False
+        assert (result.error_context or {}).get("rate_limit_transient") is not True
+
+    def test_429_bigmodel_1302_openrouter_upstream_stays_upstream(self):
+        # OpenRouter-wrapped upstream 429 must not bench the aggregator key.
+        e = MockAPIError(
+            "Error code: 429 - Provider returned error",
+            status_code=429,
+            body={
+                "error": {
+                    "code": "1302",
+                    "message": "Provider returned error",
+                    "metadata": {"provider_name": "z-ai"},
+                }
+            },
+        )
+        result = classify_api_error(e, provider="openrouter")
+        assert result.reason == FailoverReason.upstream_rate_limit
+        assert result.should_rotate_credential is False
+        assert (result.error_context or {}).get("rate_limit_transient") is not True
+
+    @pytest.mark.parametrize("body,msg", [
+        ({"error": {"code": 1302, "message": "您的账户已达到速率限制"}}, "Error code: 429 - 1302"),
+        ({"error": {"message": "您的账户已达到速率限制，请您控制请求频率"}}, "Error code: 429 - code 1302"),
+        ({"error": {"code": "1305", "message": "您的账户已达到速率限制，请您控制请求频率"}}, "Error code: 429 - 1305"),
+    ])
+    def test_429_non_string_or_text_only_1302_is_not_transient(self, body, msg):
+        # Only structured string code == "1302" earns the transient tag; other shapes
+        # fall back safely to standard eager rate-limit handling.
+        e = MockAPIError(msg, status_code=429, body=body)
+        result = classify_api_error(e)
+        assert result.reason == FailoverReason.rate_limit
+        assert (result.error_context or {}).get("rate_limit_transient") is not True
 
     def test_429_bigmodel_1308_is_not_transient(self):
         # 1308 = 5h usage-window exhaustion. Waiting it out mid-turn is impossible,

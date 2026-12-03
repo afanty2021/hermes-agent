@@ -49,6 +49,7 @@ fallback:
 | Key | Default | Effect |
 |-----|---------|--------|
 | `fallback.min_switch_reset_seconds` | `0` (off) | A rate-limited primary whose declared reset is sooner than this many seconds is not swapped for a fallback; the retry backoff waits out the window instead. |
+| `fallback.rate_limit_primary_retries` | `0` (off) | Number of primary retries a transient frequency throttle (bigmodel structured string 429 code `"1302"`) rides before engaging `fallback_providers`. Hot-read per profile (no restart); capped by `api_max_retries`, skipped when `Retry-After` exceeds 10 s, and leaves single-entry credential pools unbenched during the ride. Other 429s (including `1308` usage-window limits) keep the eager switch. |
 
 Gemini fallback entries accept `gemini`, `google`, `google-gemini`, and
 `google-ai-studio`. On Google's native API endpoint, all use the native Gemini

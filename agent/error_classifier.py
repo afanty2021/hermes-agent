@@ -1155,15 +1155,6 @@ def _status_429(c: _Ctx) -> Verdict:
     # this handler always returns, so _by_error_code never sees the code.
     if c.code in _BILLING_ERROR_CODES:
         return _V_BILLING
-    # bigmodel/zai 1302 = account-level request-frequency throttle that recovers
-    # within seconds (production 2026-12-03: the auxiliary channel's retry
-    # succeeded after 1.35s while the main turn had already switched away). The
-    # structured code is decisive regardless of message wording; the transient tag
-    # lets turn_recovery ride short primary retries before the eager fallback
-    # switch (fallback.rate_limit_primary_retries). 1308 (5h usage window)
-    # deliberately keeps the eager switch — waiting it out mid-turn is impossible.
-    if c.code == "1302":
-        return _v(_R.rate_limit, **_ROTATE_FALLBACK, error_context={"rate_limit_transient": True})
     # Z.AI/Zhipu reuse 429 for server-wide overload: back off on the same
     # key instead of burning the pool (#14038).
     if any(p in c.msg for p in _OVERLOADED_PATTERNS):
@@ -1173,6 +1164,18 @@ def _status_429(c: _Ctx) -> Verdict:
         upstream = _extract_upstream_provider_name(c.body)
         ctx = {"upstream_provider": upstream} if upstream else {}
         return _v(_R.upstream_rate_limit, should_fallback=True, error_context=ctx)
+    # bigmodel/zai 1302 = account-level request-frequency throttle (usually
+    # recovers within seconds, though longer throttles can occur; integer codes
+    # or text-only 1302 stay untagged and keep eager fallback). Placed after
+    # _OVERLOADED_PATTERNS (#14038) and OpenRouter upstream detection, and
+    # before quota_wall so a 1302 body is never misclassified as 1h billing.
+    # 1308 (5h usage window) deliberately keeps the eager switch.
+    if c.code == "1302":
+        ctx = {"rate_limit_transient": True}
+        reset = _rate_limit_reset_seconds(c.msg, c.body, c.headers)
+        if reset:
+            ctx["reset_at"] = time.time() + reset
+        return _v(_R.rate_limit, **_ROTATE_FALLBACK, error_context=ctx)
     # Quota walls as 429 (Anthropic ``usage_limit_reached``, "quota", billing
     # phrases) are billing ONLY when the body is not itself a rate-limit phrase
     # ("Rate limit exceeded" contains "limit exceeded") and carries no reset/
