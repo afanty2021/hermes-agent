@@ -1724,6 +1724,22 @@ _RATE_LIMIT_REASONS = frozenset({
 _TRANSPORT_FAILURE_REASONS = frozenset({FailoverReason.timeout, FailoverReason.overloaded})
 
 
+def _rate_limit_primary_retries() -> int:
+    """Opt-in ``fallback.rate_limit_primary_retries`` (default 0 = eager fallback): how many
+    retries a transient frequency throttle (bigmodel structured 429 code 1302) rides on the
+    primary before the fallback chain engages. The throttle recovers within seconds
+    (production 2026-12-03: the aux channel's retry succeeded after 1.35s), which beats
+    paying the switch's costs — a weaker model, plus on a smaller fallback window an
+    irreversible pre-API context compression. Hot-read through the config file-signature
+    cache, so tuning needs no restart."""
+    try:
+        from hermes_cli.config import load_config_readonly
+        raw = (load_config_readonly() or {}).get("fallback", {}).get("rate_limit_primary_retries")
+        return max(0, int(raw))
+    except (ImportError, TypeError, ValueError, AttributeError):
+        return 0
+
+
 _LONG_CONTEXT_TIER_CAP = 200000
 
 
@@ -1949,10 +1965,39 @@ def route_classified_error(
     _is_zai_coding_overload = is_zai_coding_overload_error(base_url=str(base_url), model=model, error=api_error)
     if _is_zai_coding_overload:
         max_retries = max(max_retries, zai_coding_overload_retry_ceiling())
+    # Transient frequency throttles (bigmodel 1302) recover within seconds, so with
+    # fallback.rate_limit_primary_retries = N the retry loop first rides N short backoffs
+    # on the primary before the eager switch. retry_count is the 1-based attempt number
+    # (the transport gate's `>= 2` likewise means one retry first), so the fallback is
+    # allowed from attempt N+1, capped at max_retries so it always fires within the
+    # budget instead of exiting as exhaustion.
+    _transient_rate_limit = (
+        (getattr(classified, "error_context", None) or {}).get("rate_limit_transient") is True
+    )
+    _rate_limit_fallback_attempt = min(_rate_limit_primary_retries() + 1, max(max_retries, 1))
     _should_fallback = (
-        (is_rate_limited and _wrapped_output_cap_budget is None)
+        (
+            is_rate_limited
+            and _wrapped_output_cap_budget is None
+            and (not _transient_rate_limit or retry_count >= _rate_limit_fallback_attempt)
+        )
         or (_is_transport_failure and retry_count >= 2)
     ) and not (getattr(classified, "error_context", None) or {}).get("usage_window")  # never switch models on a plan limit
+    if (
+        is_rate_limited
+        and _transient_rate_limit
+        and not _should_fallback
+        and agent._fallback_index < len(agent._fallback_chain)
+    ):
+        logging.info(
+            "Transient rate limit (bigmodel 1302): retrying primary before fallback "
+            "(failed attempt %d/%d)",
+            retry_count, _rate_limit_fallback_attempt,
+        )
+        agent._buffer_diagnostic_status(
+            f"⏳ Transient rate limit (1302): retrying primary before fallback "
+            f"(failed attempt {retry_count}/{_rate_limit_fallback_attempt})"
+        )
     if _should_fallback and agent._fallback_index < len(agent._fallback_chain):
         # No eager fallback while credential pool rotation may recover. Exception: an
         # upstream-aggregator 429 — the pool can't help, always fall back.

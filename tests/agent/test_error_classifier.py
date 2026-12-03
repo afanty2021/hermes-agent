@@ -273,6 +273,56 @@ class TestClassifyApiError:
         assert result.reason == FailoverReason.rate_limit
         assert result.should_fallback is True
 
+    def test_429_bigmodel_1302_is_transient_rate_limit(self):
+        # bigmodel/zai 1302 = account-level request-frequency throttle that recovers
+        # within seconds (production 2026-12-03: the auxiliary channel's retry
+        # succeeded after 1.35s while the main turn had already eager-fallen-back).
+        # Tagged transient so turn_recovery can retry the primary before the
+        # eager fallback switch (fallback.rate_limit_primary_retries).
+        e = MockAPIError(
+            "Error code: 429 - {'error': {'code': '1302', 'message': '您的账户已达到速率限制，请您控制请求频率'}}",
+            status_code=429,
+            body={"error": {"code": "1302", "message": "您的账户已达到速率限制，请您控制请求频率"}},
+        )
+        result = classify_api_error(e)
+        assert result.reason == FailoverReason.rate_limit
+        assert result.should_fallback is True
+        assert (result.error_context or {}).get("rate_limit_transient") is True
+
+    def test_429_bigmodel_1302_code_is_decisive_regardless_of_message(self):
+        # The structured code is the identifier — provider wording may change.
+        e = MockAPIError(
+            "Error code: 429 - throttled",
+            status_code=429,
+            body={"error": {"code": "1302", "message": "任何措辞"}},
+        )
+        result = classify_api_error(e)
+        assert result.reason == FailoverReason.rate_limit
+        assert (result.error_context or {}).get("rate_limit_transient") is True
+
+    def test_429_bigmodel_1308_is_not_transient(self):
+        # 1308 = 5h usage-window exhaustion. Waiting it out mid-turn is impossible,
+        # so eager fallback stays correct — must NOT carry the retry-first tag.
+        e = MockAPIError(
+            "Error code: 429 - usage cap",
+            status_code=429,
+            body={"error": {"code": "1308", "message": "您的账户已达到用量上限"}},
+        )
+        result = classify_api_error(e)
+        assert result.reason == FailoverReason.rate_limit
+        assert (result.error_context or {}).get("rate_limit_transient") is not True
+
+    def test_429_generic_rate_limit_without_code_is_not_transient(self):
+        # Other providers' plain 429s keep the eager-fallback semantics untouched.
+        e = MockAPIError(
+            "Error code: 429 - rate limit exceeded",
+            status_code=429,
+            body={"error": {"message": "Rate limit exceeded, please slow down."}},
+        )
+        result = classify_api_error(e)
+        assert result.reason == FailoverReason.rate_limit
+        assert (result.error_context or {}).get("rate_limit_transient") is not True
+
     @pytest.mark.parametrize("spelling", [
         "resource exhausted",
         "RESOURCE_EXHAUSTED",

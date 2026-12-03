@@ -1155,6 +1155,15 @@ def _status_429(c: _Ctx) -> Verdict:
     # this handler always returns, so _by_error_code never sees the code.
     if c.code in _BILLING_ERROR_CODES:
         return _V_BILLING
+    # bigmodel/zai 1302 = account-level request-frequency throttle that recovers
+    # within seconds (production 2026-12-03: the auxiliary channel's retry
+    # succeeded after 1.35s while the main turn had already switched away). The
+    # structured code is decisive regardless of message wording; the transient tag
+    # lets turn_recovery ride short primary retries before the eager fallback
+    # switch (fallback.rate_limit_primary_retries). 1308 (5h usage window)
+    # deliberately keeps the eager switch — waiting it out mid-turn is impossible.
+    if c.code == "1302":
+        return _v(_R.rate_limit, **_ROTATE_FALLBACK, error_context={"rate_limit_transient": True})
     # Z.AI/Zhipu reuse 429 for server-wide overload: back off on the same
     # key instead of burning the pool (#14038).
     if any(p in c.msg for p in _OVERLOADED_PATTERNS):
