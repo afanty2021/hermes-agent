@@ -23,6 +23,14 @@ from pm.plugin_declarations import read_python_declaration, manifest_version_err
 
 _MEMBER_EXCLUDE = frozenset({".git", ".venv", "venv", "node_modules", "__pycache__"})
 
+# Runtime-resolved asset directories: plain data the Nix wheel build ships inside the wheel, but
+# which no ``[tool.setuptools.packages.find]`` pattern names. A snapshot copied by package patterns
+# would lose them — agent/i18n.py resolves its bundled catalogs at <repo-root>/locales, so without
+# an explicit copy the bundled locale layer is empty and every static t() string falls back to its
+# bare key (2026-12-05: the gateway delivered the literal "display.review.summary_callback" to a
+# WeCom session because the live snapshot had no locales/ at all).
+RUNTIME_DATA_DIRS = ("locales",)
+
 
 def _member_ignored(directory, names):
     return [name for name in names if name in _MEMBER_EXCLUDE or name.endswith(".egg-info")]
@@ -124,6 +132,7 @@ def _copy_core_inputs(source: Path, destination: Path) -> None:
         if (entry.is_dir() and not entry.is_symlink() and entry.name not in excluded
                 and not entry.name.startswith(".") and entry.resolve() != destination.resolve()
                 and (entry.name in where_roots
+                     or entry.name in RUNTIME_DATA_DIRS
                      or any(fnmatch.fnmatchcase(entry.name, pattern) for pattern in package_roots))):
             target = destination / entry.name
             shutil.copytree(entry, target, ignore=ignore)

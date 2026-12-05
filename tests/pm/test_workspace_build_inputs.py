@@ -284,6 +284,32 @@ def test_nested_dist_travels_but_root_dist_stays_out(tmp_path):
     assert not (destination / "dist").exists(), "root build output never enters the snapshot"
 
 
+def test_locales_dir_travels_into_the_snapshot(tmp_path):
+    """agent/i18n.py resolves bundled catalogs at <repo-root>/locales, but locales is plain data no
+    package pattern names: the Nix wheel build ships it as a packaged asset, while a pm snapshot
+    copied by ``[tool.setuptools.packages.find]`` patterns would lose it — leaving the bundled
+    locale layer empty so every static t() string falls back to its bare key (2026-12-05: the
+    gateway delivered the literal "display.review.summary_callback" to a WeCom session)."""
+    core = tmp_path / "core"
+    core.mkdir()
+    (core / "pyproject.toml").write_text(
+        '[project]\nname="core"\nversion="1"\nrequires-python=">=3.11"\n'
+        '[tool.setuptools.packages.find]\ninclude=["agent"]\n',
+        encoding="utf-8",
+    )
+    (core / "agent").mkdir()
+    (core / "agent" / "__init__.py").write_text("", encoding="utf-8")
+    (core / "locales").mkdir()
+    (core / "locales" / "en.yaml").write_text(
+        "display:\n  review:\n    summary_callback: \"review: {summary}\"\n", encoding="utf-8",
+    )
+
+    destination = tmp_path / "stage"
+    workspace._copy_core_inputs(core, destination)
+
+    assert (destination / "locales/en.yaml").read_text(encoding="utf-8").startswith("display:")
+
+
 def test_tool_store_inside_a_package_stays_out_of_the_snapshot(tmp_path):
     """The container image keeps PM's tool store in the ``tools`` package directory; each dependency
     generation copied its interpreters, browser and media binaries (~1.5 GB) into its workspace."""
