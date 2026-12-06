@@ -458,7 +458,8 @@ class MemoryManager:
 
     def sync_all(self, user_content: str, assistant_content: str, *, session_id: str = "",
                  messages: Optional[list[dict[str, Any]]] = None,
-                 turn_author: Optional[dict[str, Any]] = None) -> None:
+                 turn_author: Optional[dict[str, Any]] = None,
+                 memory_write: Optional[dict[str, Any]] = None) -> None:
         """Sync a completed turn to all providers on the background worker.
 
         Never inline: a provider's ``sync_turn`` may block for minutes, which kept ``run_conversation``
@@ -468,6 +469,10 @@ class MemoryManager:
         Everything forwarded is provider egress: turn strings AND the ``messages`` transcript slice
         (tool outputs included) go through ``_redact_for_provider`` so secrets are never archived
         verbatim in a provider's store (#115104).
+
+        ``memory_write`` (a scheduled turn's ``job["memory_write"]`` capture policy:
+        ``{"mode": "none"}`` skips capture, ``{"mode": "output_only", "label": ...}`` replaces
+        the user side with ``label``) rides the same signature gate.
         """
         if self._fork_turn_hooks_suppressed():
             return
@@ -477,7 +482,8 @@ class MemoryManager:
             return
         clean_user_content, assistant_content, redacted_messages = _redact_for_provider(
             clean_user_content, assistant_content, messages)
-        optional_kwargs = {"messages": redacted_messages, "turn_author": turn_author}
+        optional_kwargs = {"messages": redacted_messages, "turn_author": turn_author,
+                           "memory_write": memory_write}
 
         def _sync(provider: MemoryProvider) -> None:
             kwargs: dict[str, Any] = {"session_id": session_id}

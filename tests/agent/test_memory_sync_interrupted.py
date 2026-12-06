@@ -65,3 +65,28 @@ class TestSyncExternalMemoryForTurn:
         kwargs = agent._memory_manager.sync_all.call_args.kwargs
         assert kwargs["turn_author"] == {"id": "bot:alpha", "name": "Alpha", "is_bot": True}
         assert kwargs["session_id"] == "test_session_001"
+
+    # --- Scheduled-turn capture policy (job["memory_write"], same stash) --
+
+    def test_stashed_memory_write_policy_reaches_sync_all(self):
+        """A cron job's capture policy rides the same build_turn_context stash to sync_all."""
+        agent = _bare_agent()
+        agent._memory_write_policy = {"mode": "output_only", "label": "[cron] 教师周报-wendy"}
+
+        agent._sync_external_memory_for_turn(
+            original_user_message="[CRON HINT …] task book …", final_response="周报内容", interrupted=False,
+        )
+
+        kwargs = agent._memory_manager.sync_all.call_args.kwargs
+        assert kwargs["memory_write"] == {"mode": "output_only", "label": "[cron] 教师周报-wendy"}
+
+    def test_human_turn_carries_no_memory_write_policy(self):
+        """build_turn_context resets the stash each turn — a human turn after a cron turn
+        must not inherit the scheduled capture policy."""
+        agent = _bare_agent()
+
+        agent._sync_external_memory_for_turn(
+            original_user_message="普通提问", final_response="普通回答", interrupted=False,
+        )
+
+        assert "memory_write" not in agent._memory_manager.sync_all.call_args.kwargs

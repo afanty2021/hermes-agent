@@ -1055,13 +1055,21 @@ def _previous_user_message_text(conversation_history: Optional[list[Any]]) -> st
 
 def _memory_turn_start_and_prefetch(
     agent: Any, original_user_message: Any, turn_author: Optional[dict[str, Any]], previous_message: str,
+    memory_query: Optional[str] = None,
 ) -> str:
     """Notify memory providers of the new turn, then prefetch external memory once
     before the tool loop (skipped on trivial prompts with no semantic signal).
-    Returns the prefetch text (``""`` when nothing was injected)."""
+    Returns the prefetch text (``""`` when nothing was injected).
+
+    ``memory_query`` (a cron job's ``job["memory_query"]``) replaces the full message as
+    the recall query: the cron message (hint + time line + previous output + task book)
+    saturates FTS ranking and its client-side truncation drops the task book itself, so
+    recall keyed on it returns self-echo (2026-12-06 cron recall study)."""
     if not agent._memory_manager:
         return ""
     _query = _memory_query_text(original_user_message)
+    if isinstance(memory_query, str) and memory_query.strip():
+        _query = memory_query.strip()
     # The author rides along so a provider can attribute THIS turn, not whoever opened the session.
     _author = turn_author if isinstance(turn_author, dict) else {}
     with suppress(Exception):
@@ -1192,6 +1200,7 @@ def build_turn_context(
     persist_user_message: Optional[Any], persist_user_timestamp: Optional[float]=None,
     persist_user_platform_id: Optional[str]=None, *, persist_user_display_kind: Optional[str]=None,
     persist_user_display_metadata: Optional[dict[str, Any]]=None, turn_author: Optional[dict[str, Any]]=None,
+    memory_query: Optional[str]=None, memory_write: Optional[dict[str, Any]]=None,
     restore_or_build_system_prompt,
     install_safe_stdio, sanitize_surrogates, summarize_user_message_for_log, set_session_context,
     set_current_write_origin, ra, moa_active: bool=False,
@@ -1211,6 +1220,11 @@ def build_turn_context(
     # Reset first: a cached gateway agent must never carry the previous turn's bot author into a human turn.
     turn_author = parse_turn_author(turn_author)
     agent._turn_author = turn_author
+    # Same reset semantics for the per-turn memory knob (cron jobs): a cached agent must
+    # never carry the previous scheduled turn's write policy into a human turn.
+    # memory_write is the end-of-turn capture policy read back by run_agent at sync time;
+    # the memory_query recall override rides the _memory_turn_start_and_prefetch argument.
+    agent._memory_write_policy = memory_write if isinstance(memory_write, dict) else None
 
     # Recover a rotated session before binding log/turn ids or copying client history so
     # everything in this turn belongs to the canonical child.
@@ -1361,7 +1375,7 @@ def build_turn_context(
     _bind_interrupt_scope(agent, ra)
     # A vetoed prompt never leaves the host: no external-memory prefetch, no titling call.
     ext_prefetch_cache = "" if plugin_block_message else _memory_turn_start_and_prefetch(
-        agent, original_user_message, turn_author, previous_user_message)
+        agent, original_user_message, turn_author, previous_user_message, memory_query=memory_query)
 
     # Title the session now: titling depends only on the user's ask (before any injected
     # context lands on list content), so it runs concurrently with the turn. Daemon thread,

@@ -911,6 +911,11 @@ class AIAgent(
             turn_author = getattr(self, "_turn_author", None)
             if turn_author is not None:
                 sync_kwargs["turn_author"] = turn_author
+            # The scheduled turn's capture policy (job["memory_write"]), same stash —
+            # providers that don't declare the kwarg keep full capture.
+            memory_write = getattr(self, "_memory_write_policy", None)
+            if isinstance(memory_write, dict):
+                sync_kwargs["memory_write"] = memory_write
             self._memory_manager.sync_all(user_text, response_text, **sync_kwargs)
             # Sibling of the build_turn_context() prefetch gate: don't key recall on zero-signal prompts.
             if not is_trivial_prompt(user_text):

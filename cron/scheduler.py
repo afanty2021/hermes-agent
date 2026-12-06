@@ -1956,6 +1956,59 @@ def _job_turn_author(job: dict, job_id: str) -> Optional[dict]:
     return author
 
 
+def _job_memory_query(job: dict, job_id: str) -> Optional[str]:
+    """The dedicated recall term for the memory prefetch, when the operator set one.
+
+    ``job["memory_query"]`` replaces the full cron message (hint + time line + previous
+    output + task book) as the recall query: a query that long saturates FTS ranking and
+    its client-side truncation drops the task book itself, so recall keyed on the message
+    returns the task book's own echo (2026-12-06 cron recall study). Unset → the message
+    itself, exactly as before. Operator-written only: like ``turn_author`` this is
+    deliberately NOT a ``JOB_DEFINITION_FIELDS`` member, so a shipped definition that
+    re-merges cannot drop it.
+    """
+    raw = job.get("memory_query")
+    if raw is None:
+        return None
+    if not isinstance(raw, str) or not raw.strip():
+        logger.warning("Job '%s': memory_query is not a usable string; recalling on the message", job_id)
+        return None
+    return raw.strip()
+
+
+def _job_memory_write(job: dict, job_id: str) -> Optional[dict]:
+    """The end-of-turn memory capture policy, when the operator set one.
+
+    ``job["memory_write"]`` shapes:
+      ``{"mode": "none"}``                        — the turn is not captured at all;
+      ``{"mode": "output_only", "label": "..."}`` — the user side is replaced by ``label``
+                                                    (the task book never reaches memory),
+                                                    the assistant output is kept as-is;
+      absent / anything else                      — full capture, unchanged.
+    2026-12-06 operator ruling: only the weekly report is worth persisting (next week
+    continues from it), and only its output — the daily brief is a dated snapshot, the
+    missing-book state lives in wanted.tsv, and a captured task book re-enters recall as
+    self-echo.
+    """
+    raw = job.get("memory_write")
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        logger.warning("Job '%s': memory_write is not an object; capturing the turn in full", job_id)
+        return None
+    mode = raw.get("mode")
+    if mode == "none":
+        return {"mode": "none"}
+    if mode == "output_only":
+        label = raw.get("label")
+        if not isinstance(label, str) or not label.strip():
+            label = f"[cron] {job.get('name') or job_id}"
+        return {"mode": "output_only", "label": label.strip()}
+    logger.warning("Job '%s': memory_write mode=%r is unknown; capturing the turn in full",
+                   job_id, mode)
+    return None
+
+
 def _run_agent_with_watchdog(
     agent, prompt: str, job: dict, job_id: str, job_name: str, task_id: str, cancel_event,
     worker_state: Optional[dict] = None,
@@ -2009,6 +2062,14 @@ def _run_agent_with_watchdog(
     if _turn_author is not None and _accepts_keyword(agent.run_conversation, "turn_author"):
         # Who the turn is for, so memory is attributed the way a platform turn's is.
         _run_kwargs["turn_author"] = _turn_author
+    _mem_query = _job_memory_query(job, job_id)
+    if _mem_query is not None and _accepts_keyword(agent.run_conversation, "memory_query"):
+        # What memory recalls on, instead of the whole cron message.
+        _run_kwargs["memory_query"] = _mem_query
+    _mem_write = _job_memory_write(job, job_id)
+    if _mem_write is not None and _accepts_keyword(agent.run_conversation, "memory_write"):
+        # What the turn leaves behind in memory (none / output-only / default full).
+        _run_kwargs["memory_write"] = _mem_write
     _cron_future = _cron_pool.submit(
         _cron_context.run, agent.run_conversation, prompt, **_run_kwargs)
     if worker_state is not None:
