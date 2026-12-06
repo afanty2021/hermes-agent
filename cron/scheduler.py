@@ -46,7 +46,7 @@ from hermes_cli.config import (
 from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_cli.fallback_config import get_fallback_chain, scoped_fallback_chain
 from hermes_time import now as _hermes_now, safe_strftime
-from agent.interrupt_compat import request_hard_interrupt
+from agent.interrupt_compat import _accepts_keyword, request_hard_interrupt
 from agent.delegation_context import (
     enter_non_dispatcher_owned_context, exit_non_dispatcher_owned_context)
 from agent.memory_provider import ctx_bound
@@ -1934,6 +1934,28 @@ def _raise_inactivity_timeout(agent, job_name: str, limit_s: float) -> None:
         f"— last activity: {_last_desc}")
 
 
+def _job_turn_author(job: dict, job_id: str) -> Optional[dict]:
+    """The author a scheduled turn runs as, when the operator pinned one on the job record.
+
+    A cron fire has no platform sender, so memory providers attribute the turn to nobody unless
+    ``job["turn_author"]`` (the ``agent/turn_author.py`` author shape) names who it is for.
+    Operator-written only: ``create_job`` and the cron tool build records from fixed field lists,
+    so a model cannot set it. The ``id`` is the part providers attribute by (``parse_turn_author``
+    alone also accepts a bare name), so a pin without one is dropped with a warning instead of
+    failing the run — delivery outranks attribution, but a typo must not pass unnoticed.
+    """
+    raw = job.get("turn_author")
+    if raw is None:
+        return None
+    from agent.turn_author import parse_turn_author
+    author = parse_turn_author(raw)
+    if author is None or not author.get("id"):
+        logger.warning(
+            "Job '%s': turn_author has no usable id; running the job unattributed", job_id)
+        return None
+    return author
+
+
 def _run_agent_with_watchdog(
     agent, prompt: str, job: dict, job_id: str, job_name: str, task_id: str, cancel_event,
     worker_state: Optional[dict] = None,
@@ -1982,8 +2004,13 @@ def _run_agent_with_watchdog(
     _cron_pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
     # Carry scheduler-scoped ContextVar state (e.g. env passthrough) into the worker thread.
     _cron_context = contextvars.copy_context()
+    _run_kwargs: dict = {"task_id": task_id}
+    _turn_author = _job_turn_author(job, job_id)
+    if _turn_author is not None and _accepts_keyword(agent.run_conversation, "turn_author"):
+        # Who the turn is for, so memory is attributed the way a platform turn's is.
+        _run_kwargs["turn_author"] = _turn_author
     _cron_future = _cron_pool.submit(
-        _cron_context.run, agent.run_conversation, prompt, task_id=task_id)
+        _cron_context.run, agent.run_conversation, prompt, **_run_kwargs)
     if worker_state is not None:
         worker_state["future"] = _cron_future
     _inactivity_timeout = False
