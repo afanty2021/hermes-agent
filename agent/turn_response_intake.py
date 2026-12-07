@@ -162,6 +162,20 @@ def _relay_thinking(agent: Any, content: str, assistant_message: Any = None) -> 
         pass
 
 
+def _repeats_reasoning(agent: Any, assistant_message: Any) -> bool:
+    """The answer channel hands back the reasoning channel verbatim.
+
+    A server that recovers an unclosed thinking block at EOS re-emits the reasoning as
+    content, so the reply holds no answer: it is a reasoning-only stop and takes the
+    empty-response ladder instead of being delivered.
+    """
+    if assistant_message.tool_calls:
+        return False
+    reasoning = agent._extract_reasoning(assistant_message)
+    content = assistant_message.content
+    return bool(reasoning and reasoning.strip()) and (content or "").strip() == reasoning.strip()
+
+
 def normalize_model_response(
     agent: Any, *, response: Any, messages: Any, api_messages: Any, conversation_history: Any,
     api_call_count: Any, api_duration: Any, api_start_time: Any, api_request_id: Any,
@@ -180,6 +194,8 @@ def normalize_model_response(
 
     if assistant_message.content is not None and not isinstance(assistant_message.content, str):
         assistant_message.content = _coerce_content_text(assistant_message.content)
+    if _repeats_reasoning(agent, assistant_message):
+        assistant_message.content = ""
 
     # Agent-as-provider projection: splice the provider-agent's own tool work in as
     # call/result rows before this turn's assistant message; no-op for ordinary providers.
