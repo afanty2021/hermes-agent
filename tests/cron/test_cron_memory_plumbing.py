@@ -213,3 +213,24 @@ class TestJobDefinitionFieldsUntouched:
 
         assert "memory_query" not in JOB_DEFINITION_FIELDS
         assert "memory_write" not in JOB_DEFINITION_FIELDS
+
+
+class TestPublicRunConversationAbi:
+    """The scheduler gates every knob on ``_accepts_keyword(agent.run_conversation, ...)`` —
+    the PUBLIC entry, ``TurnFacadeMixin.run_conversation``, not the internal loop. A stub whose
+    signature carries the knobs passes all the tests above while the real facade silently drops
+    them (2026-12-07 live: the facade had ``turn_author`` but not ``memory_query``/``memory_write``,
+    so both knobs fell off and both 04:10/05:06 runs failed open into full capture). Pin the
+    probe's actual view of the real public method.
+    """
+
+    def test_public_run_conversation_declares_every_operator_knob(self):
+        from agent.interrupt_compat import _accepts_keyword
+        from agent.turn_facade import TurnFacadeMixin
+
+        for knob in ("turn_author", "memory_query", "memory_write"):
+            assert _accepts_keyword(TurnFacadeMixin.run_conversation, knob), (
+                f"the public run_conversation facade no longer declares {knob!r}; the scheduler's "
+                "ABI probe would silently drop the knob and the turn fails open (full capture, "
+                "whole-message recall)"
+            )

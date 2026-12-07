@@ -27,6 +27,8 @@ class TurnFacadeMixin:
         persist_user_display_metadata: Optional[dict[str, Any]]=None,
         persist_user_platform_id: Optional[str]=None, moa_config: Optional[dict[str, Any]]=None,
         turn_author: Optional[dict[str, Any]] = None,
+        memory_query: Optional[str] = None,
+        memory_write: Optional[dict[str, Any]] = None,
         relay_metadata: Optional[dict[str, Any]] = None,
         title_user_message: Optional[str]=None,
         prelude: Optional[Generator]=None,
@@ -153,6 +155,8 @@ class TurnFacadeMixin:
                         persist_user_display_metadata=persist_user_display_metadata,
                         persist_user_platform_id=persist_user_platform_id, moa_config=moa_config,
                         turn_author=turn_author,
+                        memory_query=memory_query,
+                        memory_write=memory_write,
                         title_user_message=title_user_message,
                         prelude=prelude,
                     )
