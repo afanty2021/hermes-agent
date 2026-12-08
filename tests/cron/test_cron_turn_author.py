@@ -9,6 +9,9 @@ like every other agent). An operator may pin an author on the job record — the
 Operator-only on purpose: ``create_job`` and the model-facing cron tool build job records from
 fixed field lists, so nothing a model writes can set it. It is deliberately NOT a
 ``JOB_DEFINITION_FIELDS`` member: a shipped definition that re-merges must not drop the pin.
+
+Fixture ids are synthetic (``teacher-*``): real operator/teacher ids never go into this public
+repo — neither in fixtures nor in commit messages (2026-12-08 review I-3 / D1).
 """
 
 from __future__ import annotations
@@ -92,9 +95,9 @@ class TestCronTurnAuthorPinned:
     def test_declared_author_without_name_still_carries_the_id(self, tmp_path):
         """Memory attribution keys on ``id`` alone; ``name`` is optional on the pin."""
         with _run_job_patches(tmp_path) as (fake_db, agent_cls):
-            _ran_clean(_run_owned_job(_job({"id": "wendy"}), tmp_path, fake_db))
+            _ran_clean(_run_owned_job(_job({"id": "teacher-f"}), tmp_path, fake_db))
 
-        assert _turn_author_kwarg(agent_cls) == {"id": "wendy", "name": None, "is_bot": False}
+        assert _turn_author_kwarg(agent_cls) == {"id": "teacher-f", "name": None, "is_bot": False}
 
     def test_author_survives_the_worker_thread_boundary(self, tmp_path):
         """The turn runs on a pool thread under ``copy_context``; the pin must not be lost there."""
@@ -106,10 +109,10 @@ class TestCronTurnAuthorPinned:
 
         with _run_job_patches(tmp_path) as (fake_db, agent_cls):
             agent_cls.return_value = MagicMock(run_conversation=run_conversation)
-            _ran_clean(_run_owned_job(_job({"id": "julia", "name": "Julia"}), tmp_path, fake_db))
+            _ran_clean(_run_owned_job(_job({"id": "teacher-e", "name": "Teacher E"}), tmp_path, fake_db))
 
         assert seen == {"task_id": seen["task_id"],
-                        "turn_author": {"id": "julia", "name": "Julia", "is_bot": False}}
+                        "turn_author": {"id": "teacher-e", "name": "Teacher E", "is_bot": False}}
         assert seen["task_id"]
 
 
@@ -129,7 +132,7 @@ class TestCronTurnAuthorAbsent:
 
         with _run_job_patches(tmp_path) as (fake_db, agent_cls):
             agent_cls.return_value = MagicMock(run_conversation=run_conversation)
-            _ran_clean(_run_owned_job(_job({"id": "khaki"}), tmp_path, fake_db))
+            _ran_clean(_run_owned_job(_job({"id": "teacher-g"}), tmp_path, fake_db))
 
 
 class TestCronTurnAuthorMalformed:
@@ -139,7 +142,7 @@ class TestCronTurnAuthorMalformed:
         {"id": "\x00\x01"},      # control-only id: _clean_text leaves nothing
         "not json",
         42,
-        ["wendy"],
+        ["teacher-f"],
         {},
     ], ids=["no-id", "blank-id", "control-only-id", "non-json-string", "int", "list", "empty"])
     def test_unparseable_pin_is_dropped_with_a_warning(self, tmp_path, stored, caplog):
@@ -157,7 +160,7 @@ class TestCronTurnAuthorMalformed:
     def test_a_valid_pin_emits_no_warning(self, tmp_path, caplog):
         with _run_job_patches(tmp_path) as (fake_db, agent_cls), \
                 caplog.at_level(logging.WARNING, logger="cron.scheduler"):
-            _ran_clean(_run_owned_job(_job({"id": "sherry", "name": "Sherry"}), tmp_path, fake_db))
+            _ran_clean(_run_owned_job(_job({"id": "teacher-b", "name": "Teacher B"}), tmp_path, fake_db))
 
-        assert _turn_author_kwarg(agent_cls)["id"] == "sherry"
+        assert _turn_author_kwarg(agent_cls)["id"] == "teacher-b"
         assert not [r for r in caplog.records if "turn_author" in r.getMessage()]

@@ -71,14 +71,14 @@ class TestSyncExternalMemoryForTurn:
     def test_stashed_memory_write_policy_reaches_sync_all(self):
         """A cron job's capture policy rides the same build_turn_context stash to sync_all."""
         agent = _bare_agent()
-        agent._memory_write_policy = {"mode": "output_only", "label": "[cron] 教师周报-wendy"}
+        agent._memory_write_policy = {"mode": "output_only", "label": "[cron] 教师周报-teacher-f"}
 
         agent._sync_external_memory_for_turn(
             original_user_message="[CRON HINT …] task book …", final_response="周报内容", interrupted=False,
         )
 
         kwargs = agent._memory_manager.sync_all.call_args.kwargs
-        assert kwargs["memory_write"] == {"mode": "output_only", "label": "[cron] 教师周报-wendy"}
+        assert kwargs["memory_write"] == {"mode": "output_only", "label": "[cron] 教师周报-teacher-f"}
 
     def test_human_turn_carries_no_memory_write_policy(self):
         """build_turn_context resets the stash each turn — a human turn after a cron turn

@@ -2058,18 +2058,27 @@ def _run_agent_with_watchdog(
     # Carry scheduler-scoped ContextVar state (e.g. env passthrough) into the worker thread.
     _cron_context = contextvars.copy_context()
     _run_kwargs: dict = {"task_id": task_id}
-    _turn_author = _job_turn_author(job, job_id)
-    if _turn_author is not None and _accepts_keyword(agent.run_conversation, "turn_author"):
-        # Who the turn is for, so memory is attributed the way a platform turn's is.
-        _run_kwargs["turn_author"] = _turn_author
-    _mem_query = _job_memory_query(job, job_id)
-    if _mem_query is not None and _accepts_keyword(agent.run_conversation, "memory_query"):
-        # What memory recalls on, instead of the whole cron message.
-        _run_kwargs["memory_query"] = _mem_query
-    _mem_write = _job_memory_write(job, job_id)
-    if _mem_write is not None and _accepts_keyword(agent.run_conversation, "memory_write"):
-        # What the turn leaves behind in memory (none / output-only / default full).
-        _run_kwargs["memory_write"] = _mem_write
+    for _knob, _value, _why in (
+        ("turn_author", _job_turn_author(job, job_id),
+         "who the turn is for, so memory is attributed the way a platform turn's is"),
+        ("memory_query", _job_memory_query(job, job_id),
+         "what memory recalls on, instead of the whole cron message"),
+        ("memory_write", _job_memory_write(job, job_id),
+         "what the turn leaves behind in memory (none / output-only / default full)"),
+    ):
+        if _value is None:
+            continue
+        if _accepts_keyword(agent.run_conversation, _knob):
+            _run_kwargs[_knob] = _value
+        else:
+            # The agent ABI predates the knob. Dropping silently is how the 2026-12-06/07
+            # facade regression hid for ~18h: probe False → fail-open (whole-message recall,
+            # full capture) with nothing in the log. Name the drop instead.
+            logger.warning(
+                "Job '%s': agent %s does not accept %s=; the operator-set knob is DROPPED and "
+                "the turn falls back to the legacy behavior (%s)",
+                job_name, type(agent).__name__, _knob, _why,
+            )
     _cron_future = _cron_pool.submit(
         _cron_context.run, agent.run_conversation, prompt, **_run_kwargs)
     if worker_state is not None:
