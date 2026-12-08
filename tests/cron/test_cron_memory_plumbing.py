@@ -64,12 +64,14 @@ def _run_job_patches(tmp_path):
         yield fake_db, entered[-1]
 
 
-def _job(memory_query=_UNSET, memory_write=_UNSET):
+def _job(memory_query=_UNSET, memory_write=_UNSET, turn_author=_UNSET):
     job = {"id": "memory-knob-job", "name": "t", "prompt": "hi"}
     if memory_query is not _UNSET:
         job["memory_query"] = memory_query
     if memory_write is not _UNSET:
         job["memory_write"] = memory_write
+    if turn_author is not _UNSET:
+        job["turn_author"] = turn_author
     return job
 
 
@@ -212,7 +214,10 @@ class TestAgentAbiDropIsNamed:
     def test_knob_set_but_agent_without_the_kwarg_warns(self, tmp_path, caplog):
         """A knob the agent ABI doesn't accept must not be dropped silently: probe-False
         used to be invisible, which is how the 2026-12-06/07 facade regression hid for
-        ~18h (fail-open full capture / whole-message recall, nothing in the log)."""
+        ~18h (fail-open full capture / whole-message recall, nothing in the log).
+        All three operator knobs are exercised — silencing turn_author's warning alone
+        used to survive the whole suite (12-08 review N-7: its consequences are the
+        heaviest — mixed-persona reads + turn-tail sync 400)."""
         def run_conversation(prompt, task_id=None):
             return {"final_response": "ok"}
 
@@ -220,12 +225,13 @@ class TestAgentAbiDropIsNamed:
                 caplog.at_level(logging.WARNING, logger="cron.scheduler"):
             agent_cls.return_value = MagicMock(run_conversation=run_conversation)
             _ran_clean(_run_owned_job(
-                _job(memory_query="教案 教学进度", memory_write={"mode": "none"}),
+                _job(turn_author={"id": "cron:owner", "name": "Owner"},
+                     memory_query="教案 教学进度", memory_write={"mode": "none"}),
                 tmp_path, fake_db))
 
         warnings = [r for r in caplog.records
                     if r.name == "cron.scheduler" and r.levelno == logging.WARNING]
-        for knob in ("memory_query", "memory_write"):
+        for knob in ("turn_author", "memory_query", "memory_write"):
             assert any(knob in r.getMessage() and "DROPPED" in r.getMessage()
                        for r in warnings), knob
 
@@ -258,7 +264,7 @@ class TestPublicRunConversationAbi:
     the PUBLIC entry, ``TurnFacadeMixin.run_conversation``, not the internal loop. A stub whose
     signature carries the knobs passes all the tests above while the real facade silently drops
     them (2026-12-07 live: the facade had ``turn_author`` but not ``memory_query``/``memory_write``,
-    so both knobs fell off and both 04:10/05:06 runs failed open into full capture). Pin the
+    so both knobs fell off and both 04:10/05:00 runs failed open into full capture). Pin the
     probe's actual view of the real public method.
     """
 

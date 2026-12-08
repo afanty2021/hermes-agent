@@ -23,6 +23,9 @@
 `none`、周报类 `output_only`）。三个字段经 `cron/scheduler.py` 的 ABI 探测传给
 `agent.run_conversation`，转发链 = facade → conversation_loop → `build_turn_context`（暂存）
 → 回合尾 `sync_all(memory_write=, turn_author=)` / `prefetch_all(memory_query)`。
+读侧（召回身份）是独立一跳：`turn_context` 把暂存的 `turn_author` 经
+`on_turn_start(author_id=…)` 喂给记忆层（12-08 复审 Info 3：这一跳有单元钉
+`tests/agent/test_turn_context.py`，端到端转发钉在 `test_memory_knob_end_to_end.py`）。
 
 ## 测试与变异账
 

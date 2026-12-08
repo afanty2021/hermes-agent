@@ -54,7 +54,13 @@ class TestSyncExternalMemoryForTurn:
 
     # --- Per-turn author (stashed by build_turn_context) -----------------
 
-    def test_stashed_bot_author_reaches_sync_all(self):
+    def test_last_hop_stashed_turn_author_reaches_sync_all(self):
+        """Unit pin of the LAST hop only: the turn_author stash is hand-planted here
+        (not produced by build_turn_context), and the helper is called directly — this
+        does NOT cover the scheduler → facade → turn_context forwarding chain. The
+        end-to-end forwarding is pinned separately in
+        ``tests/agent/test_memory_knob_end_to_end.py`` (12-07 review I-1 / M-2:
+        the previous name read like full-chain coverage when it is not)."""
         agent = _bare_agent()
         agent._turn_author = {"id": "bot:alpha", "name": "Alpha", "is_bot": True}
 
@@ -68,8 +74,10 @@ class TestSyncExternalMemoryForTurn:
 
     # --- Scheduled-turn capture policy (job["memory_write"], same stash) --
 
-    def test_stashed_memory_write_policy_reaches_sync_all(self):
-        """A cron job's capture policy rides the same build_turn_context stash to sync_all."""
+    def test_last_hop_stashed_memory_write_policy_reaches_sync_all(self):
+        """A cron job's capture policy rides the same build_turn_context stash to sync_all.
+        Again a LAST-hop-only unit pin (hand-planted stash, direct helper call) — chain
+        coverage lives in ``tests/agent/test_memory_knob_end_to_end.py`` (M-2)."""
         agent = _bare_agent()
         agent._memory_write_policy = {"mode": "output_only", "label": "[cron] 教师周报-teacher-f"}
 
